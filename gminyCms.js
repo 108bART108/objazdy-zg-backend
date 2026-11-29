@@ -99,7 +99,14 @@ const SWIEZOSC_ZYWEGO_MS = 6 * 3600 * 1000;
 const DNI_UWAZANE_ZA_ZYWE = 3;
 
 const pamiec = new Map();            // url -> { tytul, data, opis, pobrano }
-const nieudanePodstrony = new Map(); // url -> liczba prob
+const nieudanePodstrony = new Map(); // url -> { prob, ostatnia }
+// Podstrona, ktora trzy razy z rzedu nie dala sie odczytac, NIE jest juz
+// porzucana do restartu serwera. 29.11.2026 Zabor mial 6 komunikatow na
+// liscie, a w podsumowaniu widac bylo tylko 2 - cztery podstrony wypadly
+// po cichu kiedys wczesniej i przez ponad dobe nikt ich nie probowal, a log
+// z przyczyna dawno przepadl. Teraz po przerwie probujemy znowu, a liczba
+// zablokowanych stoi w podsumowaniu cyklu, wiec nic nie znika bez sladu.
+const PRZERWA_PO_BLEDACH_MS = 6 * 3600 * 1000;
 const dzialajacyAdres = new Map();   // gmina -> adres, ktory odpowiedzial
 
 // Awarii wody w gminie moze nie byc przez caly miesiac, wiec pusty wynik jest
@@ -413,11 +420,18 @@ async function obsluzGmine(zrodlo) {
   odnotujSukces(zrodlo);
 
   let pobran = 0;
+  let czekajace = 0;
+  const zablokowane = [];
   const strony = [];
 
   for (const wpis of lista) {
     const zapamietane = pamiec.get(wpis.url);
-    const prob = nieudanePodstrony.get(wpis.url) || 0;
+    const nieudana = nieudanePodstrony.get(wpis.url);
+    let prob = nieudana ? nieudana.prob : 0;
+    if (prob >= MAX_PROB_PODSTRONY && Date.now() - nieudana.ostatnia >= PRZERWA_PO_BLEDACH_MS) {
+      console.log(`[gminyCms] ${zrodlo.gmina}: ponawiam podstrone po przerwie: "${wpis.tytul}"`);
+      prob = 0;
+    }
 
     if (zapamietane && !trzebaOdswiezyc(zapamietane)) {
       strony.push({ ...zapamietane, url: wpis.url });
@@ -426,6 +440,8 @@ async function obsluzGmine(zrodlo) {
 
     if (pobran >= MAX_POBRAN_NA_CYKL || prob >= MAX_PROB_PODSTRONY) {
       if (zapamietane) strony.push({ ...zapamietane, url: wpis.url });
+      else if (prob >= MAX_PROB_PODSTRONY) zablokowane.push(wpis.tytul || wpis.url);
+      else czekajace += 1;
       continue;
     }
 
@@ -435,7 +451,7 @@ async function obsluzGmine(zrodlo) {
       const dane = wyciagPodstrone(podstrona.tekst);
 
       if (!dane.tytul || dane.opis.length < MIN_DL_OPISU) {
-        nieudanePodstrony.set(wpis.url, prob + 1);
+        nieudanePodstrony.set(wpis.url, { prob: prob + 1, ostatnia: Date.now() });
         console.warn(`[gminyCms] ${zrodlo.gmina}: podstrona nie dala tresci `
           + `(proba ${prob + 1}/${MAX_PROB_PODSTRONY}): "${wpis.tytul}"`);
         if (zapamietane) strony.push({ ...zapamietane, url: wpis.url });
@@ -446,7 +462,7 @@ async function obsluzGmine(zrodlo) {
       zapamietaj(wpis.url, dane);
       strony.push({ ...dane, url: wpis.url });
     } catch (err) {
-      nieudanePodstrony.set(wpis.url, prob + 1);
+      nieudanePodstrony.set(wpis.url, { prob: prob + 1, ostatnia: Date.now() });
       console.warn(`[gminyCms] ${zrodlo.gmina}: nie udalo sie pobrac podstrony `
         + `(proba ${prob + 1}/${MAX_PROB_PODSTRONY}): ${err.message}`);
       if (zapamietane) strony.push({ ...zapamietane, url: wpis.url });
@@ -455,7 +471,7 @@ async function obsluzGmine(zrodlo) {
 
   const { wyniki, pominietych, bezTresci } = zbudujWpisy(zrodlo, strony);
   return {
-    wyniki, pominietych, bezTresci, naLiscie: lista.length, pobran,
+    wyniki, pominietych, bezTresci, naLiscie: lista.length, pobran, zablokowane, czekajace,
   };
 }
 
@@ -468,7 +484,13 @@ async function fetchGminyCms() {
       const w = await obsluzGmine(zrodlo);
       wszystkie.push(...w.wyniki);
       podsumowanie.push(`${zrodlo.gmina}: ${w.naLiscie} na liscie, ${w.wyniki.length} o utrudnieniach, `
-        + `${w.pominietych} pominietych, ${w.pobran} podstron pobranych`);
+        + `${w.pominietych} pominietych, ${w.pobran} podstron pobranych`
+        + (w.czekajace ? `, ${w.czekajace} czeka na kolejny cykl` : '')
+        + (w.zablokowane.length ? `, ${w.zablokowane.length} ZABLOKOWANYCH po bledach` : ''));
+      if (w.zablokowane.length) {
+        console.warn(`[gminyCms] ${zrodlo.gmina}: podstrony nieczytelne od ${MAX_PROB_PODSTRONY} prob, `
+          + `ponowienie po ${PRZERWA_PO_BLEDACH_MS / 3600000} h: ${w.zablokowane.map((t) => `"${t}"`).join(', ')}`);
+      }
 
       if (w.bezTresci.length) {
         console.warn(`[gminyCms] ${zrodlo.gmina}: ${w.bezTresci.length} komunikatow bez tresci `
