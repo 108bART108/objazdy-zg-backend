@@ -481,6 +481,25 @@ function getDescriptionsByUrls(urls) {
 // kiedys bylo ich dziesiatki tysiecy, trzeba bedzie wrocic do indeksu w bazie.
 const LIMIT_DO_SZUKANIA = 500;
 
+// Minimalna liczba kart w zakladce. Woda i prad wygasaja po 7 dniach albo
+// dzien po zdarzeniu, wiec 30.11.2026 w Wodociagach zostaly 2 karty, choc
+// w bazie lezalo 71 wpisow - zakladka wygladala na martwa, a reklama nie
+// miala miejsca (staje po 2. karcie). Brakujace miejsca uzupelniamy
+// NAJNOWSZYMI zakonczonymi wpisami, wyraznie oznaczonymi - mieszkaniec nie
+// moze wziac wczorajszej awarii za dzisiejsza.
+const MIN_WPISOW_W_ZAKLADCE = 6;
+const ZAKONCZONE_MAKS_DNI = 60;
+const ZNACZNIK_ZAKONCZONEGO = '✅ Zakończone. ';
+
+function oznaczZakonczony(wpis) {
+  const opis = String(wpis.description || '');
+  return {
+    ...wpis,
+    zakonczony: true,
+    description: opis.startsWith(ZNACZNIK_ZAKONCZONEGO) ? opis : ZNACZNIK_ZAKONCZONEGO + opis,
+  };
+}
+
 // Nieznana kategoria to blad frontendu, nie mieszkanca - zglaszamy ja raz na
 // uruchomienie, zeby nie zasypac logu przy kazdym odswiezeniu listy.
 const zgloszoneKategorie = new Set();
@@ -621,9 +640,24 @@ function listUtrudnienia({ category, search, limit = 50 } = {}) {
   // Zakonczone zdarzenia znikaja z appki - patrz widocznosc.js. Nie sa
   // kasowane ani oznaczane jako nieaktywne: to filtr przy odczycie, wiec
   // w panelu admina widac caly stan faktyczny.
-  const { widoczne } = podzielWpisy(wiersze);
+  const { widoczne, ukryte } = podzielWpisy(wiersze);
 
-  if (!search) return widoczne.slice(0, limit);
+  if (!search) {
+    const wynik = widoczne.slice(0, limit);
+    // Dopelnienie tylko w zakladce (konkretna kategoria), nie przy szukaniu:
+    // kto wpisuje swoja ulice, pyta o to, co dzieje sie teraz.
+    const brakuje = Math.min(MIN_WPISOW_W_ZAKLADCE, limit) - wynik.length;
+    if (kategoria && brakuje > 0) {
+      const granica = Date.now() - ZAKONCZONE_MAKS_DNI * 24 * 3600 * 1000;
+      const zakonczone = ukryte
+        .map((u) => u.wpis)
+        .filter((w) => !w.published_at || Date.parse(w.published_at) >= granica)
+        .slice(0, brakuje) // wiersze sa juz od najnowszego
+        .map(oznaczZakonczony);
+      wynik.push(...zakonczone);
+    }
+    return wynik;
+  }
   return szukaj(widoczne, search).slice(0, limit);
 }
 
