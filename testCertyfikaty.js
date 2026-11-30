@@ -38,6 +38,12 @@ function znajdzGlownyUrzad() {
       const cert = new X509Certificate(pem);
       if (cert.subject !== cert.issuer) continue;
       if (!cert.verify(cert.publicKey)) continue;
+      // Tylko WAZNY dzis urzad. Sklep Node wozi tez wygasle wpisy, a test
+      // bral "pierwszy z brzegu" - 30.11.2026 na Renderze pierwszym okazal sie
+      // urzad wygasly 27.11.2026 i codzienny przeglad zglosil falszywy blad,
+      // choc sam modul certyfikatow dzialal poprawnie.
+      const teraz = Date.now();
+      if (Date.parse(cert.validFrom) > teraz || Date.parse(cert.validTo) < teraz) continue;
       return { pem, cert };
     } catch {
       // Uszkodzony wpis w sklepie pomijamy.
