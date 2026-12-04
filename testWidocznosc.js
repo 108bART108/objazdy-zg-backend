@@ -6,7 +6,7 @@
 
 const {
   czyWidoczny, powodUkrycia, podzielWpisy, datolicznik, progiDla, WIDOCZNOSC,
-  koniecZdarzenia, dzienWarszawski,
+  koniecZdarzenia, koniecAwariiBezDaty, dzienWarszawski,
 } = require('./widocznosc');
 
 const bledy = [];
@@ -101,14 +101,34 @@ function testZostaja() {
   sprawdz('przerwa zapowiedziana miesiac wczesniej zostaje do swojego terminu',
     czyWidoczny(zapowiedz, TERAZ));
 
-  // Trwajaca awaria, widziana u zrodla dzis, choc zgloszona 5 dni temu.
-  const trwajaca = wpis({
+  // Awaria wody zgloszona 5 dni temu, ktora ZWiK nadal trzyma na stronie.
+  //
+  // DO 4.12.2026 TEN TEST TWIERDZIL COS ODWROTNEGO: skoro zrodlo wciaz ja
+  // wymienia, to znaczy, ze trwa, wiec ma zostac. Produkcja to obalila.
+  // Tego dnia w zakladce "wodociagi" wisialy awarie z 29 i 30 listopada,
+  // obie z adnotacja "przewidywany czas usuniecia awarii to pozne godziny
+  // popoludniowe" - czyli usuniete tego samego dnia. ZWiK po prostu nie
+  // sciaga starych komunikatow ze strony, wiec obecnosc u zrodla nie mowi
+  // nic o tym, czy awaria trwa.
+  const sprzedPieciuDni = wpis({
     title: 'Awaria sieci wodociągowej',
+    description: 'Awaria sieci wodociągowej. Gdzie? ul. Testowa 1.',
     published_at: kiedy(5),
     last_seen: kiedy(0),
   });
-  sprawdz('trwajaca awaria wody potwierdzana przez zrodlo zostaje',
-    czyWidoczny(trwajaca, TERAZ));
+  sprawdz('awaria wody sprzed pieciu dni znika, choc zrodlo ja wymienia',
+    !czyWidoczny(sprzedPieciuDni, TERAZ));
+
+  // Granica: nazajutrz po zgloszeniu awaria ma jeszcze sens, bo czesc
+  // z nich usuwana jest dopiero nad ranem.
+  const wczorajsza = wpis({
+    title: 'Awaria sieci wodociągowej',
+    description: 'Awaria sieci wodociągowej. Gdzie? ul. Testowa 1.',
+    published_at: kiedy(1),
+    last_seen: kiedy(0),
+  });
+  sprawdz('wczorajsza awaria wody jeszcze zostaje',
+    czyWidoczny(wczorajsza, TERAZ));
 
   // Remont drogi sprzed dwoch miesiecy - dla drog to norma, nie starzyzna.
   const remont = wpis({
@@ -313,6 +333,89 @@ function testTrwajaceNieZnikaja() {
     czyWidoczny(bezDaty, DWUDZIESTY_PIATY));
 }
 
+// --- 8. awarie wodociagowe bez daty w tresci ----------------------------
+//
+// 4.12.2026 w zakladce "wodociagi" wisialy awarie z 29 i 30 listopada.
+// ZWiK nie podaje w nich zadnej daty - pisze tylko "przewidywany czas
+// usuniecia awarii to pozne godziny popoludniowe" - wiec event_date byl
+// pusty i regula 2 nie miala czego porownac.
+
+const CZWARTY_GRUDNIA = Date.parse('2026-12-04T07:40:00.000Z');
+
+// Tresc przepisana z prawdziwego komunikatu, z numerami domow wlacznie -
+// bo gdyby ktorys z nich dal sie wziac za date, caly rachunek by sie posypal.
+const AWARIA_BEZ_DATY = {
+  category: 'wodociagi',
+  title: 'ul. Wojska Polskiego 108',
+  description: 'Awaria sieci wodociągowej. Gdzie? ul. Wojska Polskiego 108. Przerwa '
+    + 'w dostawie wody obejmuje ulice: ul. Wojska Polskiego 106, 108, 108A, 110, 112, '
+    + '114A, 114C, 116, 166A-G oraz ul. Francuska 2A. Przewidywany czas usunięcia '
+    + 'awarii to późne godziny popołudniowe. Za powstałe utrudnienia przepraszamy.',
+  published_at: '2026-11-30T09:00:00.000Z',
+  event_date: null,
+  last_seen: '2026-12-04T07:30:00.000Z', // ZWiK nadal trzyma to na stronie
+};
+
+function testAwarieBezDaty() {
+  sprawdz('awaria sprzed czterech dni znika',
+    !czyWidoczny(AWARIA_BEZ_DATY, CZWARTY_GRUDNIA));
+  sprawdz('powod mowi, ze to awaria liczona od dnia zgloszenia',
+    /awaria zgloszona 2026-11-30/.test(powodUkrycia(AWARIA_BEZ_DATY, CZWARTY_GRUDNIA)));
+
+  // Numery domow nie moga udawac dat - inaczej "166A-G" albo "2A" mogloby
+  // ustawic koniec zdarzenia gdziekolwiek.
+  rowne('w tresci awarii nie ma zadnej daty do znalezienia',
+    koniecZdarzenia(AWARIA_BEZ_DATY), null);
+
+  // Awaria jest wazna w dniu zgloszenia i jeszcze nazajutrz rano.
+  sprawdz('w dniu zgloszenia awaria jest widoczna',
+    czyWidoczny(AWARIA_BEZ_DATY, Date.parse('2026-11-30T20:00:00.000Z')));
+  sprawdz('nazajutrz awaria jest jeszcze widoczna',
+    czyWidoczny(AWARIA_BEZ_DATY, Date.parse('2026-12-01T09:00:00.000Z')));
+  sprawdz('dwa dni po zgloszeniu awaria znika',
+    !czyWidoczny(AWARIA_BEZ_DATY, Date.parse('2026-12-02T09:00:00.000Z')));
+
+  rowne('drugi wariant nazwy ZWiK-u tez jest rozpoznawany',
+    koniecAwariiBezDaty({ ...AWARIA_BEZ_DATY,
+      description: 'Awaria przyłącza wodociągowego. Gdzie? ul. Dolina Zielona 6.' }),
+    '2026-12-01');
+
+  rowne('wpis bez daty publikacji nie wywala reguly',
+    koniecAwariiBezDaty({ ...AWARIA_BEZ_DATY, published_at: null }), null);
+}
+
+function testCoAwariaNieMozeZlapac() {
+  // NAJWAZNIEJSZE OGRANICZENIE. Planowane prace potrafia trwac tydzien
+  // i czesto nie maja daty w tresci. Gdyby regula liczyla im czas od dnia
+  // publikacji, schowalaby prace, ktore wlasnie trwaja.
+  const planowanePrace = {
+    ...AWARIA_BEZ_DATY,
+    title: 'Budowa sieci wodociągowej na al. Konstytucji 3 Maja',
+    description: 'Rozpoczynają się prace związane z budową sieci wodociągowej '
+      + 'wraz z przyłączami. Prace potrwają kilka tygodni.',
+  };
+  rowne('planowane prace bez daty NIE podlegaja regule awarii',
+    koniecAwariiBezDaty(planowanePrace), null);
+  sprawdz('planowane prace bez daty zostaja widoczne',
+    czyWidoczny(planowanePrace, CZWARTY_GRUDNIA));
+
+  // Enea podaje daty wlasnym polem, a jej published_at bywa rowny chwili
+  // pobrania - liczenie czegokolwiek od publikacji byloby tam zgadywaniem.
+  rowne('regula nie dotyka kategorii "prad"',
+    koniecAwariiBezDaty({ ...AWARIA_BEZ_DATY, category: 'prad' }), null);
+
+  // Gdy data JEST w tresci, pierwszenstwo ma ona, nie dzien publikacji.
+  const awariaZData = {
+    ...AWARIA_BEZ_DATY,
+    description: 'Awaria sieci wodociągowej. Przerwa potrwa do 10.12.2026 r.',
+    event_date: '2026-12-08T00:00:00.000Z',
+  };
+  rowne('przy awarii z data regula awarii sie nie wlacza',
+    koniecAwariiBezDaty(awariaZData), null);
+  sprawdz('awaria z data trwajaca do 10 grudnia zostaje widoczna',
+    czyWidoczny(awariaZData, CZWARTY_GRUDNIA));
+}
+
 function testStareZaleznosci() {
   // Pliki ida na serwer przez strone GitHuba, POJEDYNCZO, i kazdy wdraza
   // sie od razu. Przez kilka minut nowy widocznosc.js chodzi wiec obok
@@ -373,6 +476,8 @@ function uruchomTesty() {
   testZnikaja();
   testZdarzenieMinelo();
   testTrwajaceNieZnikaja();
+  testAwarieBezDaty();
+  testCoAwariaNieMozeZlapac();
   testStareZaleznosci();
   testStrefaCzasowa();
   testZostaja();

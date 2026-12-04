@@ -171,6 +171,44 @@ function koniecZdarzenia(wpis) {
   return koniec;
 }
 
+// AWARIE WODOCIAGOWE BEZ DATY W TRESCI.
+//
+// ZWiK zglasza awarie tak: "Awaria sieci wodociagowej. Gdzie? ul. Wojska
+// Polskiego 108. (...) Przewidywany czas usuniecia awarii to pozne
+// godziny popoludniowe." Ani jednej daty w calym komunikacie - bo z
+// punktu widzenia ZWiK-u jest oczywiste, ze chodzi o dzis.
+//
+// Dla nas oznaczalo to szczeline miedzy regulami: event_date pusty, wiec
+// regula 2 nie ma czego porownac; ZWiK trzyma komunikat na stronie, wiec
+// regula 1 milczy; a do progu wieku siedmiu dni jeszcze daleko. 4.12.2026
+// w zakladce "wodociagi" wisialy przez to awarie z 29 i 30 listopada,
+// obie dawno usuniete.
+//
+// Dlatego dla awarii bez daty za date zdarzenia bierzemy dzien publikacji.
+// Awaria jest z natury jednodniowa - to zdarzenie nieplanowane, ktore sie
+// usuwa, a nie przedsiewziecie rozpisane na tygodnie.
+//
+// WZORZEC JEST WASKI CELOWO. Nie obejmuje planowanych prac, bo te potrafia
+// trwac tydzien i czesto nie maja daty w tresci ("prace potrwaja kilka
+// dni"). Gdyby regula je obejmowala, chowalibysmy prace, ktore wlasnie
+// trwaja - czyli dokladnie ten blad, przed ktorym bronimy sie w
+// koniecZdarzenia. Planowane prace bez daty zdejmuje regula 3.
+const AWARIA_WODNA = /awaria\s+(sieci|przy[łl][ąa]cza)\s+wodoci[ąa]gow/i;
+
+// Jeden dzien zapasu: awaria zgloszona wieczorem bywa usuwana nazajutrz
+// rano, a komunikat ma wtedy jeszcze sens. Dwa dni to juz zalegly smiec.
+const DNI_LASKI_DLA_AWARII = 1;
+
+function koniecAwariiBezDaty(wpis) {
+  if (wpis.category !== 'wodociagi') return null;
+  if (czas(wpis.event_date) !== null) return null;
+  if (!AWARIA_WODNA.test(`${wpis.title || ''} ${wpis.description || ''}`)) return null;
+
+  const opublikowano = czas(wpis.published_at);
+  if (opublikowano === null) return null;
+  return dzienWarszawski(opublikowano + DNI_LASKI_DLA_AWARII * DZIEN_MS);
+}
+
 /**
  * Dlaczego wpis nie powinien byc widoczny - albo null, gdy ma byc widoczny.
  * Zwracamy powod, a nie samo "nie", zeby dalo sie go wypisac w panelu
@@ -197,6 +235,13 @@ function powodUkrycia(wpis, teraz = Date.now()) {
     const dzisiaj = dzienWarszawski(teraz);
     if (koniec !== null && koniec < dzisiaj) {
       return `zdarzenie bylo ${koniec}, a dzis mamy ${dzisiaj}`;
+    }
+
+    // Awaria bez daty w tresci - liczymy od dnia zgloszenia.
+    const koniecAwarii = koniecAwariiBezDaty(wpis);
+    if (koniecAwarii !== null && koniecAwarii < dzisiaj) {
+      return `awaria zgloszona ${dzienWarszawski(czas(wpis.published_at))}, `
+        + `a dzis mamy ${dzisiaj}`;
     }
   }
 
@@ -238,6 +283,7 @@ module.exports = {
   podzielWpisy,
   datolicznik,
   koniecZdarzenia,
+  koniecAwariiBezDaty,
   dzienWarszawski,
   progiDla,
   ZDARZENIE_KONCZY_SIE_TEGO_DNIA,
