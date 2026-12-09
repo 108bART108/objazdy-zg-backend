@@ -147,6 +147,7 @@ const TESTY_TRESCI = [
   ['komunikaty PZZD', './testPzzd'],
   ['odsiewanie duplikatow', './testDuplikaty'],
   ['wodociagi w gminach', './testGminy'],
+  ['naglowki wylaczen pradu', './testEnea'],
   ['wygasanie wpisow', './testWidocznosc'],
   ['liczniki i odslony reklam', './testMetryki'],
   ['dociaganie ogniwa certyfikatu', './testCertyfikaty'],

@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { extractStreet } = require('./classify');
 const { qualityCheck } = require('./qualityCheck');
 const { LIMIT_ZRODLA } = require('./sanitize');
+const { normalizuj } = require('./szukanie');
 
 const URL = 'https://wylaczenia.operator.enea.pl/index.php?rejon=1';
 
@@ -14,6 +15,64 @@ const MAX_ELEMENTOW_OBSZARU = 40;
 // a nie sposob na skracanie listy ulic. Wlasciwy limit nakłada sanitize.js
 // i robi to z ostrzezeniem w logach.
 const LIMIT_TWARDY_OPISU = LIMIT_ZRODLA;
+
+// NAZWA MIEJSCOWOSCI W NAGLOWKU WPISU.
+//
+// Appka pokazuje w naglowku pole street, a gdy jest puste - title. Enea
+// daje w tytule OBSZAR, a nie miejscowosc, i te dwie rzeczy potrafia byc
+// zupelnie inne: "Obszar Nowogród Bobrzański" przy wylaczeniu w Kotowicach.
+// 9.12.2026 wygladalo to w appce tak:
+//
+//   "ul. Zielonogórska 7"   - a chodzilo o Kotowice
+//   "ul. Kąpielowa 1"       - a chodzilo o Czerwieńsk
+//
+// Mieszkaniec Zielonej Gory czytal wiec nazwe ulicy, ktorej u siebie nie
+// ma, bez zadnej wskazowki, gdzie to jest. Gorszy byl przypadek bez ulicy
+// ("miejscowości Wilkanowo działka 199/2"): extractStreet zwraca tam null,
+// wiec w naglowku ladowal goly tytul "Obszar Świdnica dzisiaj".
+//
+// Enea pisze konsekwentnie "miejscowości <Nazwa> ul. <...>" - bez "w"
+// i bez "m.", wiec wzorzec z gminy.js (ktory wymaga "w miejscowości")
+// tutaj nie dziala i trzeba osobnego.
+const MIEJSCOWOSC_RE = new RegExp(
+  'miejscowo[śs]ci\\s+'
+  // Czlon z myslnikiem w srodku ("Kolonia-Siedlisko") musi wejsc w calosci.
+  // Pierwsza wersja konczyla nazwe na myslniku i do appki trafialo
+  // "Kolonia-" - zlapane testem.
+  + '([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{1,}(?:-[A-ZĄĆĘŁŃÓŚŹŻ]?[a-ząćęłńóśźż]+)*'
+  // Druga czesc nazwy tylko wtedy, gdy tez zaczyna sie wielka litera -
+  // dla "Nowogród Bobrzański" czy "Zielona Góra". Po nazwie Enea pisze
+  // "ul." albo "działka" z malej litery, wiec ulica sie tu nie przyklei.
+  + '(?:\\s+[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{1,}(?:-[A-ZĄĆĘŁŃÓŚŹŻ]?[a-ząćęłńóśźż]+)*)?)',
+);
+
+// Tyle znakow miesci sie w naglowku na telefonie bez lamania na trzy linie.
+const MAX_DL_MIEJSCA = 60;
+
+function wykryjMiejscowosc(opis) {
+  const dopasowanie = String(opis || '').match(MIEJSCOWOSC_RE);
+  return dopasowanie ? dopasowanie[1].trim() : null;
+}
+
+/**
+ * Co wpisac w naglowku: "Kotowice, ul. Zielonogórska 7".
+ *
+ * Gdy nazwa miejscowosci juz siedzi w nazwie ulicy, nie powtarzamy jej.
+ * Gdy calosc nie miesci sie w naglowku, zostawiamy sama miejscowosc -
+ * bo bez niej mieszkaniec nie wie nawet, czy sprawa go dotyczy, a bez
+ * numeru ulicy wie przynajmniej tyle.
+ */
+function miejsceWpisu(opis, tytul) {
+  const ulica = extractStreet(opis) || extractStreet(tytul);
+  const miejscowosc = wykryjMiejscowosc(opis);
+
+  if (!miejscowosc) return ulica;
+  if (!ulica) return miejscowosc;
+  if (normalizuj(ulica).includes(normalizuj(miejscowosc))) return ulica;
+
+  const razem = `${miejscowosc}, ${ulica}`;
+  return razem.length <= MAX_DL_MIEJSCA ? razem : miejscowosc;
+}
 
 const MONTH_FULL = {
   stycznia: 0, lutego: 1, marca: 2, kwietnia: 3, maja: 4, czerwca: 5,
@@ -88,7 +147,7 @@ async function fetchEnea() {
         source_name: 'Enea Operator - wyłączenia prądu',
         category: 'prad',
         title,
-        street: extractStreet(description) || extractStreet(title),
+        street: miejsceWpisu(description, title),
         description,
         published_at: null,
         event_date: parsedDate ? parsedDate.toISOString() : null,
@@ -104,4 +163,4 @@ async function fetchEnea() {
   return results;
 }
 
-module.exports = { fetchEnea };
+module.exports = { fetchEnea, miejsceWpisu, wykryjMiejscowosc, MAX_DL_MIEJSCA };
