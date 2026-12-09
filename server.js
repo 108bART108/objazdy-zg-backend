@@ -1,5 +1,8 @@
 require('dotenv').config();
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
@@ -30,7 +33,13 @@ app.set('trust proxy', 1);
 
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
+// exposedHeaders jest potrzebne dla pobierania kopii bazy. Panel admina
+// stoi na innej domenie niz backend, a przy zapytaniu miedzydomenowym
+// przegladarka pokazuje skryptowi tylko kilka standardowych naglowkow.
+// Bez tej linii panel nie odczyta nazwy pliku i zapisze kopie jako
+// "objazdy.db" zamiast "objazdy-2026-12-09.db" - czyli kazda kolejna
+// kopia nadpisywalaby poprzednia. Zlapane testem w przegladarce.
+app.use(cors({ exposedHeaders: ['Content-Disposition'] }));
 app.use(express.json());
 app.use(
   rateLimit({
@@ -343,6 +352,63 @@ app.post('/api/admin/utrudnienia/:id/przywroc', (req, res) => {
   }
   console.log(`[admin] przywrocono wpis ${id}`);
   res.json({ ok: true });
+});
+
+// KOPIA BAZY DO POBRANIA.
+//
+// PO CO TO POWSTALO. Baza stoi na jednym dysku w Renderze i nie ma jej
+// nigdzie indziej. 8.12.2026 Render robil konserwacje wszystkich dyskow -
+// przeszla bez szkody, ale przeszla tez bez istnienia jakiejkolwiek kopii.
+// Jedyny egzemplarz bazy to jedyny egzemplarz bazy, przy kazdej awarii.
+//
+// DLACZEGO VACUUM INTO, A NIE SKOPIOWANIE PLIKU. Scraper zapisuje do bazy
+// co dziesiec minut. Zwykle skopiowanie pliku w trakcie zapisu daje kopie
+// rozjechana - bez czesci danych z dziennika WAL albo wrecz uszkodzona,
+// czyli cos, co wyglada jak kopia zapasowa, a nie otwiera sie w dniu,
+// w ktorym jest potrzebne. VACUUM INTO robi spojna migawke calej bazy
+// i robi to bez zatrzymywania serwera.
+//
+// Kopia powstaje w katalogu tymczasowym kontenera, A NIE na dysku bazy -
+// inaczej zajmowalaby to samo miejsce, ktore ma chronic, i znikalaby
+// razem z nim. Po wyslaniu jest kasowana.
+let kopiaWToku = false;
+
+app.get('/api/admin/kopia-bazy', (req, res) => {
+  if (!checkAdmin(req, res)) return;
+
+  // VACUUM INTO potrafi chwile potrwac i zajmuje miejsce. Bez tej blokady
+  // kilka klikniec pod rzad uruchomiloby kilka kopii naraz.
+  if (kopiaWToku) {
+    res.status(409).json({ error: 'Kopia wlasnie sie robi - poczekaj chwile' });
+    return;
+  }
+
+  const dzien = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
+  const cel = path.join(os.tmpdir(), `kopia-bazy-${Date.now()}.db`);
+
+  kopiaWToku = true;
+  try {
+    // Apostrofy w sciezce podwajamy - to jedyny znak, ktory moglby tu
+    // zamknac literal SQL. Sciezka pochodzi z os.tmpdir(), nie od
+    // uzytkownika, ale literal budowany doslownie prosi sie o pomylke.
+    db.exec(`VACUUM INTO '${cel.replace(/'/g, "''")}'`);
+  } catch (err) {
+    kopiaWToku = false;
+    console.error('[admin] nie udalo sie zrobic kopii bazy:', err.message);
+    res.status(500).json({ error: `Nie udalo sie zrobic kopii: ${err.message}` });
+    return;
+  }
+
+  const rozmiar = (() => {
+    try { return fs.statSync(cel).size; } catch { return 0; }
+  })();
+  console.log(`[admin] kopia bazy gotowa (${Math.round(rozmiar / 1024)} kB) - wysylam`);
+
+  res.download(cel, `objazdy-${dzien}.db`, (err) => {
+    kopiaWToku = false;
+    fs.unlink(cel, () => { /* katalog tymczasowy i tak znika z kontenerem */ });
+    if (err) console.error('[admin] przerwane pobieranie kopii bazy:', err.message);
+  });
 });
 
 app.post('/api/admin/refresh', async (req, res) => {
