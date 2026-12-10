@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { wszystkieGminy, oczyscMiejsce, policzMiejsca } = require('./miejsca');
 const express = require('express');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
@@ -10,6 +11,7 @@ const cron = require('node-cron');
 
 const {
   listUtrudnienia,
+  wpisyDoPodgladu,
   listDlaAdmina,
   ukryjWpis,
   przywrocWpis, db, saveSubscription, deleteSubscription,
@@ -47,6 +49,12 @@ app.use(
     max: 60,
   })
 );
+
+// Ile wpisow i z ilu dni bierzemy pod uwage w podgladzie "pasuje do N".
+// Trzydziesci dni, bo tyle wystarczy, zeby liczba cos znaczyla, a przy
+// krotszym okresie spokojna gmina pokazywalaby zero i wygladalo to na blad.
+const DNI_PODGLADU_MIEJSCA = 30;
+const LIMIT_PODGLADU_MIEJSCA = 500;
 
 // Porownanie klucza odporne na atak czasowy. Zwykle !== przerywa na
 // pierwszym roznym znaku, wiec czas odpowiedzi minimalnie zdradza, ile
@@ -214,8 +222,52 @@ function sprawdzSubskrypcje(endpoint, subscription) {
   return null;
 }
 
+// Lista gmin do wyboru w appce. Powstaje z konfiguracji scraperow, wiec
+// nie da sie jej rozjechac z rzeczywistoscia - dojdzie nowe zrodlo
+// i gmina pojawi sie tu sama.
+app.get('/api/gminy', (req, res) => {
+  res.json({ gminy: wszystkieGminy() });
+});
+
+// PODGLAD PRZED ZAPISEM: ile wpisow z ostatniego miesiaca trafiloby do
+// kogos z takim miejscem.
+//
+// PO CO TO ISTNIEJE. Nietrafione powiadomienie jest NIEWIDOCZNE - nie
+// przychodzi i nikt sie o tym nie dowiaduje. Czlowiek, ktory wpisze ulice
+// inaczej, niz zapisuja ja urzedy, odkrylby to dopiero po miesiacu ciszy.
+// Ten licznik pokazuje wynik w chwili ustawiania, kiedy jeszcze da sie
+// cokolwiek poprawic.
+app.get('/api/miejsce/podglad', (req, res) => {
+  const miejsce = oczyscMiejsce({
+    gmina: typeof req.query.gmina === 'string' ? req.query.gmina : '',
+    ulica: typeof req.query.ulica === 'string' ? req.query.ulica : '',
+  });
+
+  if (!miejsce) {
+    return res.status(400).json({ error: 'nieznana gmina' });
+  }
+
+  // wpisyDoPodgladu, a NIE listUtrudnienia: tamta oddaje tylko to, co widac
+  // w appce teraz, a wpisy o wodzie i pradzie gasna po tygodniu. Podglad
+  // ma mowic, ile powiadomien czlowiek DOSTALBY przez miesiac.
+  const wpisy = wpisyDoPodgladu(DNI_PODGLADU_MIEJSCA, LIMIT_PODGLADU_MIEJSCA);
+
+  const liczby = policzMiejsca(wpisy, miejsce);
+  res.json({
+    gmina: miejsce.gmina,
+    ulica: miejsce.ulica,
+    // "pasuje" to tyle powiadomien czlowiek faktycznie dostanie.
+    pasuje: liczby.pasuje,
+    // "przypisane" pomija wpisy docierajace do wszystkich (drogi, MZK),
+    // wiec tylko ta liczba mowi, czy wpisana ulica w ogole w cos trafia.
+    przypisane: liczby.przypisane,
+    zBadanych: wpisy.length,
+    dni: DNI_PODGLADU_MIEJSCA,
+  });
+});
+
 app.post('/api/push/subscribe', (req, res) => {
-  const { endpoint, subscription, categories } = req.body || {};
+  const { endpoint, subscription, categories, miejsce } = req.body || {};
   if (!endpoint || !subscription) {
     return res.status(400).json({ error: 'brak endpoint lub subscription' });
   }
@@ -228,8 +280,11 @@ app.post('/api/push/subscribe', (req, res) => {
   const categoriesStr = Array.isArray(categories)
     ? categories.filter((c) => typeof c === 'string').slice(0, 20).join(',')
     : '';
-  saveSubscription(endpoint, JSON.stringify(subscription), categoriesStr);
-  res.json({ ok: true });
+  // oczyscMiejsce odrzuca gmine spoza listy, zwracajac null - a null znaczy
+  // "bez zawezania". Czyli nawet smieci w tym polu nie moga uciszyc
+  // powiadomien, tylko co najwyzej ich nie zawezic.
+  saveSubscription(endpoint, JSON.stringify(subscription), categoriesStr, miejsce);
+  res.json({ ok: true, miejsce: oczyscMiejsce(miejsce) });
 });
 
 app.post('/api/push/unsubscribe', (req, res) => {

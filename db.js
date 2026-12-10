@@ -2,6 +2,7 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const { szukaj, normalizujKategorie, policzKategorie } = require('./szukanie');
 const { podzielWpisy, powodUkrycia } = require('./widocznosc');
+const { oczyscMiejsce } = require('./miejsca');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'objazdy.db');
 
@@ -184,6 +185,19 @@ const migrations = [
   'ALTER TABLE utrudnienia ADD COLUMN ukryty_powod TEXT',
   'ALTER TABLE utrudnienia ADD COLUMN ukryty_kiedy TEXT',
   'ALTER TABLE daily_fact ADD COLUMN source_url TEXT',
+
+  // MOJE MIEJSCE. Puste znaczy "bez zawezania" i to jest wazne: w chwili
+  // wdrozenia KAZDY istniejacy subskrybent ma te kolumny puste, wiec
+  // dostaje wszystko dokladnie jak dotad. Gdyby domyslna wartoscia bylo
+  // cokolwiek innego, wdrozenie uciszyloby cala appke - po cichu.
+  "ALTER TABLE push_subscriptions ADD COLUMN moje_gmina TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE push_subscriptions ADD COLUMN moje_ulica TEXT NOT NULL DEFAULT ''",
+
+  // Ilu subskrybentow pominieto, bo wpis byl poza ich miejscem. Bez tej
+  // liczby ciche uciszenie jednej osoby nie zostawia ZADNEGO sladu:
+  // alarm o ciszy patrzy na sume dostarczonych, wiec gdy reszta dostaje
+  // powiadomienia, nikt sie nie dowie. Wskazane w przegladzie kodu.
+  'ALTER TABLE push_log ADD COLUMN pominieto_miejsce INTEGER NOT NULL DEFAULT 0',
 ];
 for (const sql of migrations) {
   try { db.exec(sql); } catch (err) { /* kolumna juz istnieje */ }
@@ -728,8 +742,8 @@ function listSourceHealth() {
 
 function recordPushAttempt(dane) {
   db.prepare(`
-    INSERT INTO push_log (kind, kandydatow, dostarczono, bledow, pominieto_stare, pominieto_kategorie, szczegoly)
-    VALUES (@kind, @kandydatow, @dostarczono, @bledow, @pominietoStare, @pominietoKategorie, @szczegoly)
+    INSERT INTO push_log (kind, kandydatow, dostarczono, bledow, pominieto_stare, pominieto_kategorie, pominieto_miejsce, szczegoly)
+    VALUES (@kind, @kandydatow, @dostarczono, @bledow, @pominietoStare, @pominietoKategorie, @pominietoMiejsce, @szczegoly)
   `).run({
     kind: dane.kind || 'wysylka',
     kandydatow: dane.kandydatow || 0,
@@ -737,6 +751,7 @@ function recordPushAttempt(dane) {
     bledow: dane.bledow || 0,
     pominietoStare: dane.pominietoStare || 0,
     pominietoKategorie: dane.pominietoKategorie || 0,
+    pominietoMiejsce: dane.pominietoMiejsce || 0,
     szczegoly: dane.szczegoly || null,
   });
 }
@@ -1065,14 +1080,67 @@ function getLatestFact() {
   return db.prepare('SELECT * FROM daily_fact ORDER BY fact_date DESC LIMIT 1').get();
 }
 
-function saveSubscription(endpoint, subscriptionJson, categories) {
+// miejsce: { gmina, ulica } albo null. null znaczy "bez zawezania" i tak
+// samo zachowuje sie wywolanie bez tego argumentu - stary kod wywolujacy
+// te funkcje dziala wiec dalej bez zmian.
+function saveSubscription(endpoint, subscriptionJson, categories, miejsce) {
+  const czyste = oczyscMiejsce(miejsce);
   db.prepare(`
-    INSERT INTO push_subscriptions (endpoint, subscription_json, categories)
-    VALUES (@endpoint, @subscription_json, @categories)
+    INSERT INTO push_subscriptions (endpoint, subscription_json, categories, moje_gmina, moje_ulica)
+    VALUES (@endpoint, @subscription_json, @categories, @moje_gmina, @moje_ulica)
     ON CONFLICT(endpoint) DO UPDATE SET
       subscription_json = excluded.subscription_json,
-      categories = excluded.categories
-  `).run({ endpoint, subscription_json: subscriptionJson, categories });
+      categories = excluded.categories,
+      moje_gmina = excluded.moje_gmina,
+      moje_ulica = excluded.moje_ulica
+  `).run({
+    endpoint,
+    subscription_json: subscriptionJson,
+    categories,
+    moje_gmina: czyste ? czyste.gmina : '',
+    moje_ulica: czyste ? czyste.ulica : '',
+  });
+}
+
+/**
+ * Miejsce zapisane przy subskrypcji, w postaci, jakiej oczekuje
+ * pasujeDoMiejsca - albo null, gdy uzytkownik go nie ustawil.
+ */
+/**
+ * Wpisy z ostatnich N dni DO PODGLADU przy ustawianiu miejsca.
+ *
+ * DLACZEGO NIE listUtrudnienia. Tamta funkcja oddaje to, co widac w appce
+ * TERAZ - a wpisy o wodzie i pradzie gasna po dobie nieobecnosci u zrodla
+ * i po tygodniu wieku. Podglad obiecuje okno trzydziestu dni, wiec na tych
+ * dwoch kategoriach - czyli dokladnie tych, ktorych filtr dotyczy
+ * najmocniej - liczby sie nie spotykaly. Mieszkaniec wpisywal wlasna,
+ * poprawnie napisana ulice i dostawal "Nic nie pasuje", bo awaria sprzed
+ * trzech dni byla juz wygaszona z widoku.
+ *
+ * Ostrzezenie przed cicha pomylka, ktore odpala sie przy ustawieniach
+ * POPRAWNYCH, jest gorsze niz jego brak - uczy ludzi je ignorowac.
+ * Wskazane w niezaleznym przegladzie kodu.
+ *
+ * Tu pytamy wiec o to, co NAPRAWDE przyszlo: bez filtra swiezosci, za to
+ * z odcieciem po dacie publikacji. Wpisy zdjete recznie i odrzucone przez
+ * kontrole jakosci zostaja pominiete, bo one nigdy nie poszly jako
+ * powiadomienie.
+ */
+function wpisyDoPodgladu(dni, limit = 1000) {
+  const granica = new Date(Date.now() - dni * 24 * 3600 * 1000).toISOString();
+  return db.prepare(`
+    SELECT source_name, category, title, street, description, published_at
+    FROM utrudnienia
+    WHERE needs_review = 0 AND ukryty_recznie = 0
+      AND COALESCE(published_at, fetched_at) >= @granica
+    ORDER BY COALESCE(published_at, fetched_at) DESC
+    LIMIT @limit
+  `).all({ granica, limit });
+}
+
+function miejsceSubskrypcji(sub) {
+  if (!sub || !sub.moje_gmina) return null;
+  return { gmina: sub.moje_gmina, ulica: sub.moje_ulica || '' };
 }
 
 function deleteSubscription(endpoint) {
@@ -1088,7 +1156,10 @@ function getAllSubscriptions() {
 // urzadzen) - tylko dostawce, kategorie i date zapisu. To wystarczy, by
 // stwierdzic, czy ktos sie w ogole zapisal i na jakie kategorie.
 function listSubscriptionSummary() {
-  const rows = db.prepare('SELECT endpoint, categories, created_at FROM push_subscriptions ORDER BY created_at DESC').all();
+  const rows = db.prepare(
+    'SELECT endpoint, categories, created_at, moje_gmina, moje_ulica '
+    + 'FROM push_subscriptions ORDER BY created_at DESC'
+  ).all();
   return rows.map((r) => {
     let dostawca = 'nieznany';
     try {
@@ -1105,6 +1176,13 @@ function listSubscriptionSummary() {
       // notifySubscribers w push.js. Wczesniej panel opisywal to jako
       // "nie dostanie nic", czyli dokladnie odwrotnie niz dziala kod.
       kategorie: r.categories || '(wszystkie)',
+      // Puste znaczy "cala okolica" - tak samo traktuje to push.js. Warto
+      // to widziec w panelu: jesli ktos zawezil sie do ulicy, ktorej
+      // urzedy pisza inaczej, przestanie dostawac powiadomienia i sam
+      // tego nie zauwazy.
+      miejsce: r.moje_gmina
+        ? (r.moje_ulica ? `${r.moje_gmina} · ${r.moje_ulica}` : r.moje_gmina)
+        : '(cała okolica)',
       zapisano: r.created_at,
       // kilka ostatnich znakow, zeby rozroznic urzadzenia bez ujawniania adresu
       id: r.endpoint.slice(-8),
@@ -1253,6 +1331,8 @@ module.exports = {
   listSourceHealth,
   listSubscriptionSummary,
   saveSubscription,
+  miejsceSubskrypcji,
+  wpisyDoPodgladu,
   deleteSubscription,
   getAllSubscriptions,
   listActiveAds,

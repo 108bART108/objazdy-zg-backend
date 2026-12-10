@@ -25,6 +25,11 @@ const REQUIRED_DB_EXPORTS = [
   'checkPushSilence',
   'getPushStats',
   'saveSubscription',
+  // Bez tego push.js rzuca TypeError przy PIERWSZYM subskrybencie i NIKT
+  // nie dostaje powiadomien. Pliki ida na serwer pojedynczo, wiec nowy
+  // push.js potrafi przez chwile chodzic obok starszego db.js - a wtedy
+  // kontrola startowa musi krzyknac, zamiast wypisac "OK".
+  'miejsceSubskrypcji',
   'deleteSubscription',
   'getAllSubscriptions',
   'listSubscriptionSummary',
@@ -37,8 +42,8 @@ const REQUIRED_PUSH_EXPORTS = ['notifySubscribers', 'sendTestNotification', 'che
 // Tabele i kolumny, bez ktorych cos po cichu przestanie dzialac.
 const REQUIRED_TABLES = {
   utrudnienia: ['id', 'source_url', 'category', 'title', 'published_at', 'event_date', 'fetched_at', 'needs_review'],
-  push_subscriptions: ['endpoint', 'subscription_json', 'categories'],
-  push_log: ['kind', 'kandydatow', 'dostarczono', 'bledow', 'pominieto_stare', 'pominieto_kategorie'],
+  push_subscriptions: ['endpoint', 'subscription_json', 'categories', 'moje_gmina', 'moje_ulica'],
+  push_log: ['kind', 'kandydatow', 'dostarczono', 'bledow', 'pominieto_stare', 'pominieto_kategorie', 'pominieto_miejsce'],
   source_health: ['source', 'empty_streak', 'alerted'],
   app_state: ['klucz', 'wartosc'],
   health_reports: ['report', 'has_problem'],
@@ -148,6 +153,7 @@ const TESTY_TRESCI = [
   ['odsiewanie duplikatow', './testDuplikaty'],
   ['wodociagi w gminach', './testGminy'],
   ['naglowki wylaczen pradu', './testEnea'],
+  ['moje miejsce', './testMiejsca'],
   ['wygasanie wpisow', './testWidocznosc'],
   ['liczniki i odslony reklam', './testMetryki'],
   ['dociaganie ogniwa certyfikatu', './testCertyfikaty'],

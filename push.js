@@ -1,5 +1,6 @@
 const webpush = require('web-push');
-const { getAllSubscriptions, deleteSubscription } = require('./db');
+const { getAllSubscriptions, deleteSubscription, miejsceSubskrypcji } = require('./db');
+const { pasujeDoMiejsca } = require('./miejsca');
 
 // Adres, ktory otwiera sie po klknieciu w powiadomienie. MUSI byc tym
 // samym adresem, pod ktorym dziala appka zainstalowana z Google Play -
@@ -38,29 +39,38 @@ function ensureConfigured() {
 // informacje w appce, a dopiero jesli zechce, sam kliknie w tytul
 // wpisu, zeby przejsc do pelnego artykulu na stronie zrodlowej.
 async function notifySubscribers(newItems) {
-  if (!newItems || !newItems.length) return { dostarczono: 0, bledow: 0, pominietoKategorie: 0 };
+  if (!newItems || !newItems.length) return { dostarczono: 0, bledow: 0, pominietoKategorie: 0, pominietoMiejsce: 0 };
   if (!ensureConfigured()) {
     console.warn('[push] brak kluczy VAPID w zmiennych srodowiskowych - pomijam wysylke');
-    return { dostarczono: 0, bledow: 0, pominietoKategorie: 0, powod: 'brak kluczy VAPID' };
+    return { dostarczono: 0, bledow: 0, pominietoKategorie: 0, pominietoMiejsce: 0, powod: 'brak kluczy VAPID' };
   }
 
   const subs = getAllSubscriptions();
   console.log(`[push] ${newItems.length} nowych wpisow, ${subs.length} zarejestrowanych subskrybentow`);
-  if (!subs.length) return { dostarczono: 0, bledow: 0, pominietoKategorie: 0, powod: 'brak subskrybentow' };
+  if (!subs.length) return { dostarczono: 0, bledow: 0, pominietoKategorie: 0, pominietoMiejsce: 0, powod: 'brak subskrybentow' };
 
   let sent = 0;
   let bledow = 0;
   let pominietePrzezKategorie = 0;
+  let pominietePrzezMiejsce = 0;
   for (const sub of subs) {
     const prefCategories = sub.categories ? sub.categories.split(',').filter(Boolean) : [];
-    const matched = newItems.filter(
+    const poKategoriach = newItems.filter(
       (i) => prefCategories.length === 0 || prefCategories.includes(i.category)
     );
+
+    // MOJE MIEJSCE. miejsceSubskrypcji zwraca null dla kazdego, kto go nie
+    // ustawil, a pasujeDoMiejsca na null przepuszcza wszystko - wiec
+    // istniejacy subskrybenci dostaja dokladnie to, co dotad.
+    const miejsce = miejsceSubskrypcji(sub);
+    const matched = poKategoriach.filter((i) => pasujeDoMiejsca(i, miejsce));
+
     if (!matched.length) {
-      // Subskrybent nie wybral kategorii, ktorej dotyczy ten wpis - to
-      // normalne, ale warto wiedziec, ilu osob to dotyczy. Bez tego
-      // "wyslano 2/12" wyglada jak awaria, a jest poprawnym dzialaniem.
-      pominietePrzezKategorie++;
+      // Rozdzielamy powody, bo "wyslano 2/12" bez wyjasnienia wyglada jak
+      // awaria, a bywa poprawnym dzialaniem. Jesli po kategoriach cos
+      // zostalo, a po miejscu juz nie, to zawezil obszar.
+      if (poKategoriach.length) pominietePrzezMiejsce++;
+      else pominietePrzezKategorie++;
       continue;
     }
 
@@ -99,11 +109,17 @@ async function notifySubscribers(newItems) {
       }
     }
   }
-  const opisPominietych = pominietePrzezKategorie
-    ? `, pominieto ${pominietePrzezKategorie} (inne wybrane kategorie)`
-    : '';
+  const powody = [];
+  if (pominietePrzezKategorie) powody.push(`${pominietePrzezKategorie} (inne wybrane kategorie)`);
+  if (pominietePrzezMiejsce) powody.push(`${pominietePrzezMiejsce} (poza wybranym miejscem)`);
+  const opisPominietych = powody.length ? `, pominieto ${powody.join(', ')}` : '';
   console.log(`[push] wyslano ${sent}/${subs.length} powiadomien${opisPominietych}`);
-  return { dostarczono: sent, bledow, pominietoKategorie: pominietePrzezKategorie };
+  return {
+    dostarczono: sent,
+    bledow,
+    pominietoKategorie: pominietePrzezKategorie,
+    pominietoMiejsce: pominietePrzezMiejsce,
+  };
 }
 
 // Testowe powiadomienie do WSZYSTKICH zapisanych urzadzen, z pominieciem

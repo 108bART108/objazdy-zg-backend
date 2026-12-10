@@ -331,6 +331,7 @@ async function scrapeAll() {
           bledow: wynik.bledow || 0,
           pominietoStare: staleSkipped.length,
           pominietoKategorie: wynik.pominietoKategorie || 0,
+          pominietoMiejsce: wynik.pominietoMiejsce || 0,
           szczegoly: wynik.powod || null,
         });
       } catch (err) {
