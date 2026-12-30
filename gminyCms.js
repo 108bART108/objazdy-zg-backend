@@ -35,6 +35,7 @@ const {
 } = require('./gminy');
 const { ogniwoDlaHosta, pobierzZOgniwem } = require('./certyfikaty');
 const { qualityCheck } = require('./qualityCheck');
+const { pobierzZObejsciem } = require('./pobieranieAwaryjne');
 const { extractPolishDate } = require('./polishDates');
 const { LIMIT_ZRODLA } = require('./sanitize');
 
@@ -388,15 +389,14 @@ function odnotujSukces(zrodlo) {
 async function pobierz(url, ogniwo = null) {
   if (ogniwo) return pobierzZOgniwem(url, ogniwo, NAGLOWKI);
 
-  const kontroler = new AbortController();
-  const stoper = setTimeout(() => kontroler.abort(), LIMIT_CZASU_MS);
-  try {
-    const odp = await fetch(url, { headers: NAGLOWKI, redirect: 'follow', signal: kontroler.signal });
-    if (!odp.ok) throw new Error(`HTTP ${odp.status}`);
-    return { tekst: await odp.text(), koncowyUrl: odp.url };
-  } finally {
-    clearTimeout(stoper);
-  }
+  // Otyn odpowiadal 30.12.2026 golym HTTP 403 z LiteSpeeda - tak samo
+  // po usunieciu nazwy bota z naglowka, czyli blokada dotyczy adresu IP,
+  // a nie tego, za kogo sie podajemy. Pobieranie samo siega wtedy po
+  // przekaznik na polskim hostingu.
+  const odp = await pobierzZObejsciem(url, { naglowki: NAGLOWKI });
+  if (!odp.ok) throw new Error(`HTTP ${odp.status}`);
+  if (odp.droga === 'przekaznik') console.log(`[gminyCms] pobrano przez przekaznik: ${url}`);
+  return { tekst: odp.tekst, koncowyUrl: url };
 }
 
 /**

@@ -4,6 +4,7 @@ const { extractStreet } = require('./classify');
 const { qualityCheck } = require('./qualityCheck');
 const { LIMIT_ZRODLA } = require('./sanitize');
 const { normalizuj } = require('./szukanie');
+const { pobierzZObejsciem } = require('./pobieranieAwaryjne');
 
 const URL = 'https://wylaczenia.operator.enea.pl/index.php?rejon=1';
 
@@ -94,11 +95,17 @@ function parseFullPolishDate(text) {
 async function fetchEnea() {
   const results = [];
   try {
-    const res = await fetch(URL, {
-      headers: { 'User-Agent': 'UtrudnieniaZG-bot/1.0 (+info@utrudnienia-zg.pl)' },
+    // Enea odrzuca ruch z zagranicy - 30.12.2026 oba jej serwery
+    // (91.233.18.65 i 91.233.18.110) porzucaly polaczenia z Rendera
+    // w ciszy, az do timeoutu, przez prawie trzynascie dni. Pobieranie
+    // samo przechodzi wtedy na przekaznik na polskim hostingu i samo
+    // wraca na droge bezposrednia, gdy blokada ustapi.
+    const odp = await pobierzZObejsciem(URL, {
+      naglowki: { 'User-Agent': 'UtrudnieniaZG-bot/1.0 (+info@utrudnienia-zg.pl)' },
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const html = await res.text();
+    if (!odp.ok) throw new Error(`HTTP ${odp.status}`);
+    if (odp.droga === 'przekaznik') console.log('[enea] pobrano przez przekaznik');
+    const html = odp.tekst;
     const $ = cheerio.load(html);
 
     $('h4').each((_, el) => {
