@@ -417,7 +417,9 @@ async function pobierzListe(zrodlo, ogniwo) {
   const znany = dzialajacyAdres.get(zrodlo.gmina);
   const kolejka = znany ? [znany, ...zrodlo.adresy.filter((a) => a !== znany)] : zrodlo.adresy;
 
-  let ostatniBlad = null;
+  // Wszystkie bledy, nie tylko ostatni: 30.12.2026 odpowiedz na zapasowy
+  // adres http:// zaslonila powod, dla ktorego padl adres glowny.
+  const bledy = [];
   for (const adres of kolejka) {
     try {
       const odp = await pobierz(adres, ogniwo);
@@ -430,10 +432,10 @@ async function pobierzListe(zrodlo, ogniwo) {
       }
       return odp;
     } catch (err) {
-      ostatniBlad = err;
+      bledy.push(`${adres} -> ${err.message}`);
     }
   }
-  throw ostatniBlad || new Error('brak adresow do sprawdzenia');
+  throw new Error(bledy.join(' ; ') || 'brak adresow do sprawdzenia');
 }
 
 async function obsluzGmine(zrodlo) {

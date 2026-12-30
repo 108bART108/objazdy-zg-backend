@@ -34,7 +34,8 @@ function udawanyFetch(scenariusz) {
     wywolania.push(adres);
     const odpowiedz = scenariusz(adres, wywolania.length);
     if (odpowiedz instanceof Error) throw odpowiedz;
-    return { status: odpowiedz.status, ok: odpowiedz.status < 400, text: async () => odpowiedz.tekst };
+    return { status: odpowiedz.status, ok: odpowiedz.status < 400, text: async () => odpowiedz.tekst,
+      headers: new Headers(odpowiedz.znacznik ? { 'X-Przekaznik': odpowiedz.znacznik } : {}) };
   };
   f.wywolania = wywolania;
   return f;
@@ -191,6 +192,32 @@ function testOdstepu() {
   sprawdz('haslo ze spacja jest poprawnie zakodowane w adresie', a.includes('h=x+y') || a.includes('h=x%20y'));
 }
 
+// =====================================================================
+// 8. Blad ma mowic, KTO odmowil (log z 30.12.2026: "HTTP 400" bez powodu)
+// =====================================================================
+async function bladDla(adres, odpowiedzPrzekaznika) {
+  wyczyscStan();
+  const f = udawanyFetch((a) => (a.includes('przekaznik.php') ? odpowiedzPrzekaznika : { status: 403, tekst: '' }));
+  try {
+    await pobierzZObejsciem(adres, { env: SRODOWISKO, fetch: f });
+    return { opis: '', f };
+  } catch (err) { return { opis: err.message, f }; }
+}
+async function testOpisuBledow() {
+  const OTYN = 'https://www.otyn.pl/';
+  const haslo = await bladDla(OTYN, { status: 403, tekst: '403', znacznik: 'odmowa' });
+  sprawdz('zle haslo jest nazwane po imieniu', haslo.opis.includes('PRZEKAZNIK_HASLO'));
+  const gmina = await bladDla(OTYN, { status: 403, tekst: '<h1>403 Forbidden</h1>', znacznik: 'ok' });
+  sprawdz('odmowa gminy nie udaje zlego hasla',
+    gmina.opis.includes('odmowil takze przekaznikowi') && !gmina.opis.includes('HASLO'));
+  const siec = await bladDla(OTYN, { status: 502, tekst: 'nie udalo sie pobrac: timeout', znacznik: 'blad-zrodla' });
+  sprawdz('powod z przekaznika trafia do logu', siec.opis.includes('timeout'));
+  sprawdz('haslo nigdy nie trafia do tresci bledu',
+    [haslo, gmina, siec].every((b) => !b.opis.includes(SRODOWISKO.PRZEKAZNIK_HASLO)));
+  const http = await bladDla('http://www.otyn.pl/', { status: 400, tekst: 'tylko https', znacznik: 'odmowa' });
+  rowne('adres http:// w ogole nie idzie na przekaznik', http.f.wywolania.length, 1);
+}
+
 (async () => {
   testRozpoznanie();
   await testPrzejsciaEnea();
@@ -200,6 +227,7 @@ function testOdstepu() {
   await testBezPrzekaznika();
   await testBledowNieBlokujacych();
   testOdstepu();
+  await testOpisuBledow();
 
   if (bledy.length) {
     console.error('BLEDY:');

@@ -90,13 +90,31 @@ function adresPrzezPrzekaznik(przekaznik, adres) {
   return u.toString();
 }
 
+/**
+ * KTO odmowil: nasz przekaznik (np. zle haslo) czy strona zrodlowa za nim.
+ * Oba przypadki moga miec ten sam numer 403, a naprawia sie je inaczej.
+ */
+function opisBleduPrzekaznika(wynik, host) {
+  if (wynik.znacznik === 'ok') {
+    return `${host} odmowil takze przekaznikowi: HTTP ${wynik.status}`;
+  }
+  if (wynik.znacznik === 'odmowa' && wynik.tekst.trim() === '403') {
+    return `przekaznik odrzucil haslo (HTTP ${wynik.status}) - sprawdz PRZEKAZNIK_HASLO`;
+  }
+  if (wynik.znacznik) {
+    return `przekaznik oddal HTTP ${wynik.status} dla ${host}: ${wynik.tekst.trim()}`;
+  }
+  return `przekaznik oddal HTTP ${wynik.status} dla ${host}`;
+}
+
 async function jednoPobranie(adres, naglowki, fetchImpl) {
   const sterownik = new AbortController();
   const stoper = setTimeout(() => sterownik.abort(), LIMIT_CZASU_MS);
   try {
     const odp = await fetchImpl(adres, { headers: naglowki, redirect: 'follow', signal: sterownik.signal });
     const tekst = await odp.text();
-    return { status: odp.status, ok: odp.ok, tekst };
+    const znacznik = (odp.headers && odp.headers.get && odp.headers.get('x-przekaznik')) || '';
+    return { status: odp.status, ok: odp.ok, tekst, znacznik };
   } finally {
     clearTimeout(stoper);
   }
@@ -147,9 +165,15 @@ async function pobierzZObejsciem(adres, opcje = {}) {
     throw bladBezposredni || new Error(`host ${host} zablokowany, a przekaznik nie jest skonfigurowany`);
   }
 
+  // Przekaznik przyjmuje wylacznie https. Bez tego warunku zapasowy adres
+  // "http://" dawal mylace HTTP 400, ktore zaslanialo prawdziwy powod.
+  if (new URL(adres).protocol !== 'https:') {
+    throw bladBezposredni || new Error(`${host}: przekaznik obsluguje tylko https`);
+  }
+
   const wynik = await jednoPobranie(adresPrzezPrzekaznik(przekaznik, adres), naglowki, fetchImpl);
   if (!wynik.ok) {
-    throw new Error(`przekaznik oddal HTTP ${wynik.status} dla ${host}`);
+    throw new Error(opisBleduPrzekaznika(wynik, host));
   }
   return { ...wynik, droga: 'przekaznik' };
 }
