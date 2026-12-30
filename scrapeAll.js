@@ -122,6 +122,37 @@ function isRecentEnoughForPush(item) {
 // strony, i na tyle krotko, by nie dowiedziec sie o problemie po tygodniu.
 const EMPTY_CYCLES_BEFORE_ALERT = 8;
 
+// Co ile pustych cykli alarm ma sie PRZYPOMNIEC. Cykl trwa 10 minut, wiec
+// 144 cykle to doba.
+//
+// Powod: Enea przestala odpowiadac 17 grudnia 2026. Alarm poszedl raz, po
+// osmiu cyklach, i na tym sie skonczylo - bo flaga "alerted" blokowala
+// kolejne. 30 grudnia licznik pokazywal 1830 pustych cykli, czyli niemal
+// trzynascie dni bez jednego komunikatu o wylaczeniu pradu, a jedyne
+// powiadomienie o tym utonelo dwanascie dni wczesniej. Jedno powiadomienie
+// na awarie trwajaca tygodniami to za malo, zeby ktokolwiek zareagowal.
+const CYKLI_MIEDZY_PRZYPOMNIENIAMI = 144;
+
+/** Ile dni (w przyblizeniu) trwa cisza danego zrodla. */
+function dniCiszy(emptyStreak) {
+  return Math.round((emptyStreak * 10) / 60 / 24 * 10) / 10;
+}
+
+/**
+ * Czy w tym cyklu wyslac alarm o milczacym zrodle.
+ * Wydzielone jako czysta funkcja, zeby dalo sie to przetestowac bez bazy
+ * i bez sieci - sama regula decyduje, czy ktos sie o awarii dowie.
+ */
+function czyAlarmowac({ emptyStreak, alreadyAlerted }) {
+  if (emptyStreak >= EMPTY_CYCLES_BEFORE_ALERT && !alreadyAlerted) return 'pierwszy';
+  if (alreadyAlerted
+    && emptyStreak > EMPTY_CYCLES_BEFORE_ALERT
+    && (emptyStreak - EMPTY_CYCLES_BEFORE_ALERT) % CYKLI_MIEDZY_PRZYPOMNIENIAMI === 0) {
+    return 'przypomnienie';
+  }
+  return null;
+}
+
 // Zrodla, ktore moga byc puste z zalozenia (htmlSources ma celowo pusta
 // liste zrodel) - ich nie pilnujemy.
 // PZZD publikuje okolo szesciu komunikatow w roku i NIE kasuje starych
@@ -160,14 +191,25 @@ async function checkSourcesHealth(perSource) {
 
     console.warn(`[scrapeAll] zrodlo ${source}: 0 wpisow (${state.emptyStreak} cykl(i) z rzedu)`);
 
-    if (state.emptyStreak >= EMPTY_CYCLES_BEFORE_ALERT && !state.alreadyAlerted) {
+    const rodzajAlarmu = czyAlarmowac(state);
+    const pierwszyAlarm = rodzajAlarmu === 'pierwszy';
+    const przypomnienie = rodzajAlarmu === 'przypomnienie';
+
+    if (rodzajAlarmu) {
       const since = state.lastOkAt ? new Date(state.lastOkAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' }) : 'nieznany';
-      console.error(`[scrapeAll] ALERT: zrodlo ${source} nie zwraca wpisow od ${state.emptyStreak} cykli (ostatnio dzialalo: ${since})`);
+      const dni = dniCiszy(state.emptyStreak);
+      console.error(`[scrapeAll] ALERT${przypomnienie ? ' (przypomnienie)' : ''}: zrodlo ${source} `
+        + `nie zwraca wpisow od ${state.emptyStreak} cykli, czyli okolo ${dni} dnia `
+        + `(ostatnio dzialalo: ${since})`);
       await sendSystemAlert(
-        `Awaria zrodla: ${source}`,
-        `Brak wpisow od ${state.emptyStreak} cykli scrapowania. Ostatnio dzialalo: ${since}. Sprawdz logi Render.`
+        przypomnienie ? `Nadal nie dziala: ${source}` : `Awaria zrodla: ${source}`,
+        przypomnienie
+          ? `Zrodlo ${source} milczy juz okolo ${dni} dnia (${state.emptyStreak} cykli). `
+            + `Ostatnio dzialalo: ${since}.`
+          : `Brak wpisow od ${state.emptyStreak} cykli scrapowania. Ostatnio dzialalo: ${since}. `
+            + `Sprawdz logi Render.`
       ).catch(() => {});
-      markSourceAlerted(source);
+      if (pierwszyAlarm) markSourceAlerted(source);
     }
   }
 }
@@ -356,4 +398,6 @@ async function scrapeAll() {
   return count;
 }
 
-module.exports = { scrapeAll };
+module.exports = {
+  czyAlarmowac,
+  dniCiszy, scrapeAll };

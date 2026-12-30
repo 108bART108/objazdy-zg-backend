@@ -12,6 +12,7 @@ const {
   trzebaOdswiezyc, ADRES_KOMUNIKATU_RE, ZRODLA_CMS,
 } = require('./gminyCms');
 const { miejsceZGmina } = require('./gminy');
+const { normalizuj } = require('./szukanie');
 
 // --- prawdziwe fragmenty stron ---------------------------------------------
 
@@ -487,11 +488,92 @@ function testMiejsca() {
 
 // --- 9. konfiguracja zrodel -------------------------------------------------
 
+// Szesc tytulow, ktore 30.12.2026 zostaly w Zaborze ZABLOKOWANE po trzech
+// nieudanych probach pobrania podstrony. Wsrod nich byla prawdziwa awaria
+// wodociagu w Lazie z 23.12 - z data, miejscowoscia i trescia w samym
+// tytule - i przepadla razem z koncertem koled. Ten test pilnuje, ze
+// komunikat przechodzi, a reszta nadal odpada.
+function testTytulBezPodstrony() {
+  const zrodlo = { gmina: 'Zabór', zrodlo: 'Gmina Zabór' };
+  const PRZYPADKI = [
+    ['Informujemy, że w związku z awarią sieci wodociągowej w miejscowości Łaz '
+      + 'w dniu dzisiejszym tj. 23.12.2026 r. mogą wystąpić przerwy w dostawie wody. '
+      + 'Za utrudnienia przepraszamy.', true],
+    ['Zapraszamy na koncert kolęd i pastorałek', false],
+    ['WAŻNA INFORMACJA', false],
+    ['Informacja dotycząca PSZOK', false],
+    ['MAMY TO !!! - budowa obwodnicy Droszkowa stała się faktem.', false],
+    ['ROZPORZĄDZENIE PORZĄDKOWE WOJEWODY LUBUSKIEGO z dnia 16 grudnia 2026 r. '
+      + 'w sprawie ograniczenia używania wyrobów pirotechnicznych na terenie '
+      + 'województwa lubuskiego', false],
+  ];
+
+  const strony = PRZYPADKI.map(([tytul], i) => ({
+    url: `https://gminazabor.pl/PL/1000/${900 + i}/x/k/`,
+    tytul, opis: '', data: null,
+  }));
+  const { wyniki } = zbudujWpisy(zrodlo, strony);
+
+  for (const [tytul, maWejsc] of PRZYPADKI) {
+    const weszlo = wyniki.some((w) => w.description === tytul);
+    sprawdz(`bez podstrony ${maWejsc ? 'wchodzi' : 'odpada'}: "${tytul.slice(0, 44)}…"`,
+      weszlo === maWejsc);
+  }
+
+  // Sam fakt wpuszczenia to za malo - wpis ma byc UZYTECZNY.
+  const laz = wyniki.find((w) => w.description.includes('Łaz'));
+  sprawdz('awaria w Łazie ma kategorie wodociagi', laz && laz.category === 'wodociagi');
+  sprawdz('awaria w Łazie ma rozpoznane miejsce z nazwa gminy',
+    laz && laz.street === 'Łaz (gm. Zabór)');
+  sprawdz('awaria w Łazie ma wyciagnieta date zdarzenia 23.12.2026',
+    laz && laz.event_date && laz.event_date.startsWith('2026-12-2'));
+
+  // Krotki tytul, ktory sam w sobie jest komunikatem, nadal odpada bez
+  // opisu - bo "Przerwa w dostawie wody" nie mowi GDZIE. Granica 40 znakow
+  // jest ta sama, ktorej wymagamy od opisu.
+  const { wyniki: krotkie } = zbudujWpisy(zrodlo,
+    [{ url: 'https://gminazabor.pl/PL/1000/999/x/k/', tytul: 'Przerwa w dostawie wody', opis: '' }]);
+  sprawdz('krotki tytul bez miejsca nadal odpada', krotkie.length === 0);
+}
+
 function testZrodla() {
   const nazwy = ZRODLA_CMS.map((z) => z.gmina);
-  sprawdz('skonfigurowane sa trzy gminy na tym samym CMS-ie', nazwy.length === 3);
+
+  // NIE SPRAWDZAMY, ILE JEST GMIN.
+  //
+  // Staaa tu kiedys kontrola "nazwy.length === 3". Nie wnosila nic, czego
+  // nie daja kontrole ponizej, a blokowala kazda nowa gmine: proba
+  // dolozenia Sulechowa (17.12.2026) wywrocila ten jeden warunek, choc
+  // z samym zrodlem bylo wszystko w porzadku. Test ma pilnowac, czy wpisy
+  // sa POPRAWNE, a nie czy jest ich tyle, co w dniu pisania testu.
+  //
+  // Trzy gminy wymienione nizej sprawdzamy dalej z nazwy, bo kazda z nich
+  // ma w kodzie cos swojego (Otyn - dwa adresy, Zabor - ogniwo
+  // certyfikatu) i ich zniknieciu nie wolno przejsc po cichu.
   ['Świdnica', 'Otyń', 'Zabór'].forEach((g) => {
     sprawdz(`gmina ${g} jest skonfigurowana`, nazwy.includes(g));
+  });
+
+  // Kontrole, ktore MUSI przejsc kazdy wpis - takze ten dopisany jutro.
+  sprawdz('zadna gmina nie jest skonfigurowana dwa razy',
+    new Set(nazwy).size === nazwy.length);
+  sprawdz('zadna nazwa zrodla nie powtarza sie',
+    new Set(ZRODLA_CMS.map((z) => z.zrodlo)).size === ZRODLA_CMS.length);
+
+  ZRODLA_CMS.forEach((z) => {
+    sprawdz(`${z.gmina}: ma niepusta nazwe zrodla`,
+      typeof z.zrodlo === 'string' && z.zrodlo.trim().length > 0);
+    // Nazwa zrodla trafia do miejsca.js jako klucz mapy "zrodlo -> gmina".
+    // Gdyby dwa scrapery podaly ta sama nazwe, jeden nadpisalby drugi
+    // i wpisy jednej gminy chodzilyby pod gmina drugiej.
+    sprawdz(`${z.gmina}: nazwa zrodla zawiera nazwe gminy`,
+      normalizuj(z.zrodlo).includes(normalizuj(z.gmina)));
+    sprawdz(`${z.gmina}: ma co najmniej jeden adres`,
+      Array.isArray(z.adresy) && z.adresy.length > 0);
+    sprawdz(`${z.gmina}: adresy sa poprawnymi URL-ami`,
+      z.adresy.every((a) => { try { return Boolean(new URL(a)); } catch (e) { return false; } }));
+    sprawdz(`${z.gmina}: pierwszy adres probujemy po https`,
+      z.adresy[0].startsWith('https://'));
   });
 
   const zabor = ZRODLA_CMS.find((z) => z.gmina === 'Zabór');
@@ -519,6 +601,7 @@ function uruchomTesty() {
   testOdwolania();
   testOdswiezanie();
   testMiejsca();
+  testTytulBezPodstrony();
   testZrodla();
   return { sprawdzonych, bledy };
 }

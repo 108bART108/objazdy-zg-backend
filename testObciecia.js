@@ -50,6 +50,21 @@ const DOZWOLONE = {
   // Fragment zajawki uzywany do sprawdzenia, czy tresc sciagnieta
   // z podstrony pochodzi z tego samego komunikatu.
   'zwik.js': { 40: 'poczatek zajawki do kontroli zgodnosci z podstrona' },
+  // SONDA, NIE SCRAPER. Nic nie zapisuje do bazy i nie dziala na produkcji -
+  // sluzy jednorazowemu obejrzeniu stron Sulechowa. Oba obciecia dotycza
+  // RAPORTU dla czlowieka, nie tresci komunikatu: trzy pierwsze nazwy klas
+  // w sciezce elementu i piec najdluzszych kandydatow na pojemnik tresci.
+  'sonda14.js': {
+    3: 'nazwy klas w sciezce elementu - raport sondy, nie tresc',
+    5: 'liczba kandydatow na pojemnik tresci - raport sondy, nie tresc',
+  },
+  // Te same zastrzezenia co przy sondzie 14: to narzedzie diagnostyczne,
+  // uruchamiane recznie, nic nie zapisuje do bazy. Obciecie dotyczy
+  // PODGLADU w raporcie - trzy pierwsze naglowki <h4> ze strony Enei,
+  // zeby bylo widac, czy strona nadal ma taka budowe.
+  'sonda15.js': {
+    3: 'trzy pierwsze naglowki w podgladzie strony - raport sondy, nie tresc',
+  },
 };
 
 function skanujKod() {

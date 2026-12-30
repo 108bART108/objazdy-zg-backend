@@ -268,7 +268,7 @@ function zbudujWpisy(zrodlo, strony) {
 
   for (const strona of strony || []) {
     const tytul = String(strona.tytul || '').replace(/\s+/g, ' ').trim();
-    const opis = String(strona.opis || '').trim();
+    let opis = String(strona.opis || '').trim();
 
     if (!tytul || !strona.url) {
       pominietych += 1;
@@ -276,9 +276,32 @@ function zbudujWpisy(zrodlo, strony) {
     }
 
     if (opis.length < MIN_DL_OPISU) {
-      bezTresci.push(tytul);
-      pominietych += 1;
-      continue;
+      // GDY PODSTRONA MILCZY, A TYTUL JEST CALYM KOMUNIKATEM.
+      //
+      // 23.12.2026 Zabor ogloszil awarie wodociagu w Lazie. Tytul na liscie
+      // brzmial: "Informujemy, ze w zwiazku z awaria sieci wodociagowej
+      // w miejscowosci Laz w dniu dzisiejszym tj. 23.12.2026 r. moga
+      // wystapic przerwy w dostawie wody." - czyli CO, GDZIE i KIEDY, pelna
+      // informacja. Mimo to wpis nigdy nie dotarl do mieszkancow: podstrona
+      // nie odpowiadala, wiec po trzech probach komunikat zostal odrzucony
+      // razem z koncertem koled. Widac to w logach z 30.12 jako
+      // "6 ZABLOKOWANYCH po bledach".
+      //
+      // Ten CMS wstawia czasem w tytul cala tresc ogloszenia - wtedy
+      // podstrona niczego nie dodaje. Zadanie "40 znakow tresci" zostaje
+      // w mocy, ale tresc moze pochodzic z tytulu zamiast z opisu.
+      // Krotkie naglowki ("WAZNA INFORMACJA", "Informacja dotyczaca PSZOK")
+      // odpadaja na dlugosci, a dluzsze teksty niebedace utrudnieniem
+      // (rozporzadzenie o petardach, obwodnica Droszkowa) odsiewa ten sam
+      // klasyfikator, ktory filtruje wszystko inne.
+      const tytulNiesieTresc = tytul.length >= MIN_DL_OPISU
+        && Boolean(ustalKategorie(tytul, ''));
+      if (!tytulNiesieTresc) {
+        bezTresci.push(tytul);
+        pominietych += 1;
+        continue;
+      }
+      opis = tytul;
     }
 
     const kategoria = ustalKategorie(tytul, opis);
@@ -439,9 +462,18 @@ async function obsluzGmine(zrodlo) {
     }
 
     if (pobran >= MAX_POBRAN_NA_CYKL || prob >= MAX_PROB_PODSTRONY) {
-      if (zapamietane) strony.push({ ...zapamietane, url: wpis.url });
-      else if (prob >= MAX_PROB_PODSTRONY) zablokowane.push(wpis.tytul || wpis.url);
-      else czekajace += 1;
+      if (zapamietane) {
+        strony.push({ ...zapamietane, url: wpis.url });
+      } else if (prob >= MAX_PROB_PODSTRONY) {
+        // Podstrona nie odpowiada, ale sam tytul z listy moze byc pelnym
+        // komunikatem (patrz awaria w Lazie przy zbudujWpisy). Puszczamy
+        // go dalej z pustym opisem - zbudujWpisy rozstrzygnie, czy niesie
+        // dosc tresci. Wczesniej wpis przepadal tu bez zadnej proby.
+        strony.push({ url: wpis.url, tytul: wpis.tytul, opis: '', data: wpis.data });
+        zablokowane.push(wpis.tytul || wpis.url);
+      } else {
+        czekajace += 1;
+      }
       continue;
     }
 
