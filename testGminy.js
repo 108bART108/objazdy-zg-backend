@@ -12,8 +12,9 @@
 
 const {
   przetworzWpisy, zbudujTytul, kategoriaWpisu, wyciagOpis, wykryjMiejsce,
-  ODWOLANIE_RE, czyOdwolana, przytnijMiejsce,
+  ODWOLANIE_RE, czyOdwolana, przytnijMiejsce, wpisyZApi, ZRODLA,
 } = require('./gminy');
+const { extractPolishDates } = require('./polishDates');
 
 const CZERWIENSK = { gmina: 'Czerwieńsk', zrodlo: 'POMAK Czerwieńsk', kanal: 'https://www.pomak.pl/?format=feed&type=rss', kategoria: 'wodociagi' };
 const NOWOGROD = { gmina: 'Nowogród Bobrzański', zrodlo: 'Spółka Wodno-Ściekowa Nowogród Bobrzański', kanal: 'https://spwsnow.pl/?feed=rss2', kategoria: 'wodociagi' };
@@ -420,6 +421,51 @@ sprawdz(zbudujTytul('Nowogród Bobrzański', 'Awaria w Nowogrodzie Bobrzanskim',
   .startsWith('Nowogród Bobrzański: '),
 'zbudujTytul: odmieniona nazwa gminy to nie to samo slowo - prefiks ma zostac dopisany');
 
+// ================= SULECHOW (SuPeKom, API WordPressa) =================
+// Tresc wpisu o os. Zacisze przepisana z odpowiedzi serwera z 30.12.2026,
+// pozostale z podstron supekom.pl.
+const SULECHOW = ZRODLA.find((z) => z.gmina === 'Sulechów');
+const WSTEP = 'Sulechowskie Przedsiębiorstwo Komunalne „SuPeKom” Sp. z o.o. informuje, ';
+const post = (tytul, dataGmt, html, adres) => ({
+  title: { rendered: tytul }, date_gmt: dataGmt, content: { rendered: html },
+  link: `https://www.supekom.pl/${adres}/`,
+});
+const POSTY_SUPEKOM = [
+  post('Awaria sieci wodociągowej oś. Zacisze w Sulechowie', '2026-12-18T20:01:50',
+    `<div>\n<h4 style="text-align: center;">${WSTEP}że w dniu dzisiejszym tj. <strong>18.12.2026r</strong>. wystąpiła awaria sieci wodociągowej na <strong>oś. Zacisze w Sulechowie. </strong></h4>\n`
+    + '<h4><strong>Ok. 7 budynków na osiedlu Zacisze może mieć problem z dostępnością wody.</strong></h4>'
+    + '<h4>Obecnie trwają wzmożone prace w celu usunięcia awarii i przywrócenie dostawy wody.</h4>'
+    + '<h4><strong>Szacowany czas usunięcia awarii: jutro tj. <span style="color: #ff0000;">19.12.2026r. do godzin popołudniowych.</span></strong></h4></div>',
+    'komunikaty/awaria-sieci-wodociagowej-os-zacisze-w-sulechowie'),
+  post('Przerwa w dostawie wody w Pomorsku', '2026-06-10T08:00:00',
+    `<p>${WSTEP}</p><p>że w związku z pilnymi pracami remontowymi na sieci wodociągowej</p><p><strong>w dniu 16.06.2026 r.</strong> (wtorek) w godzinach od 10.00 do 15.00</p><p>może nastąpić przerwa w dostawie wody</p><p>do budynków zlokalizowanych w m. Pomorsko.</p>`,
+    'komunikaty/przerwa-w-dostawie-wody-w-pomorsku'),
+  post('Przywrócenie dostaw wody', '2024-12-31T12:00:00',
+    `<p>${WSTEP}że awaria sieci wodociągowej na skrzyżowaniu ulic Magazynowa/Szkolna w m. Sulechów została usunięta.</p><p>Przywrócono dostawę wody w m. Sulechów, Brzezie k. Sulechowa.</p>`,
+    'aktualnosci/przywrocenie-dostaw-wody'),
+];
+sprawdz(Boolean(SULECHOW), 'Sulechów: brak zrodla w konfiguracji');
+const supekom = przetworzWpisy(SULECHOW, wpisyZApi(POSTY_SUPEKOM));
+const [zacisze, pomorsko, koniecAwarii] = supekom.wyniki;
+sprawdz(supekom.wyniki.length === 3, `Sulechów: mialy przejsc 3 wpisy, przeszlo ${supekom.wyniki.length}`);
+sprawdz(supekom.wyniki.every((w) => w.category === 'wodociagi' && !w.needs_review), 'Sulechów: kategoria albo jakosc wpisu');
+sprawdz(!/zakończona/.test(zacisze.title), 'Sulechów: trwajaca awaria oznaczona jako zakonczona');
+sprawdz(zacisze.published_at === '2026-12-18T20:01:50.000Z', `Sulechów: data publikacji ${zacisze.published_at}`);
+sprawdz(new Date(zacisze.event_date).getFullYear() === 2026, `Sulechów: rok zdarzenia ${zacisze.event_date}`);
+sprawdz(zacisze.description.includes('w Sulechowie. Ok. 7 budynków'), 'Sulechów: akapity sklejone');
+sprawdz(zacisze.description.includes('„SuPeKom”'), 'Sulechów: rozbita nazwa SuPeKom');
+sprawdz(!/[<>]/.test(zacisze.description), 'Sulechów: w opisie zostal HTML');
+sprawdz(pomorsko.street === 'Pomorsko (gm. Sulechów)', `Sulechów: miejsce "${pomorsko.street}"`);
+sprawdz(koniecAwarii.title === 'Sulechów: Przywrócenie dostaw wody', `Sulechów: tytul "${koniecAwarii.title}"`);
+
+// ================= DATY NA PRZELOMIE ROKU =================
+const rokZ = (tekst, teraz) => extractPolishDates(tekst, new Date(teraz)).map((d) => d.getFullYear()).join(',');
+sprawdz(rokZ('tj. 18.12.2026r. awaria', '2027-01-03T12:00') === '2026', 'daty: "2026r." bez spacji gubi rok po 1 stycznia');
+sprawdz(rokZ('od 28.12.2026r. do 04.01.2027r.', '2027-01-03T12:00') === '2026,2027', 'daty: zakres przez Nowy Rok');
+sprawdz(rokZ('28 grudnia nastąpi przerwa', '2027-01-03T12:00') === '2026', 'daty: grudzien bez roku czytany w styczniu');
+sprawdz(rokZ('3 stycznia nastąpi przerwa', '2026-12-30T12:00') === '2027', 'daty: styczen bez roku czytany w grudniu');
+sprawdz(rokZ('w godz. 10.00 do 15.00', '2027-01-03T12:00') === '', 'daty: godziny wziete za date');
+
 function uruchomTesty() {
   return { sprawdzonych, bledy };
 }
@@ -437,6 +483,7 @@ if (require.main === module) {
     console.log(`      miejsce: ${w.street || '(brak)'} | opis: ${w.description.length} zn.`);
   }
   console.log('');
+  console.log(`Sulechów: ${supekom.wyniki.length} wpisow`);
   console.log(`szum: ${szum.wyniki.length} przeszlo (powinno 0), ${szum.pominietych} pominietych`);
   console.log('');
   for (const b of bledy) console.log(`BLAD ${b}`);

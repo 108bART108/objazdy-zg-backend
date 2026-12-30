@@ -61,7 +61,12 @@ function extractPolishDates(text, now = new Date()) {
   }
 
   // Format liczbowy: "27.08.2026" lub "27.08" (bez roku)
-  const numRe = /\b(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\b/g;
+  // "2026r." BEZ SPACJI jest w komunikatach gminnych norma. Zwykle \b na
+  // koncu tego nie przepuszczalo (cyfra i litera to jedno "slowo"), wiec
+  // wzorzec cofal sie i gubil rok: z "18.12.2026r." zostawalo "18.12".
+  // Do 31 grudnia nie bylo tego widac, a od 1 stycznia 2027 ta sama awaria
+  // stalaby w appce z data 18.12.2027 - "za 350 dni".
+  const numRe = /\b(\d{1,2})\.(\d{1,2})(?:\.(\d{4})(?!\d)|\b)/g;
   while ((m = numRe.exec(text))) {
     const day = Number(m[1]);
     const month = Number(m[2]) - 1;
@@ -94,6 +99,11 @@ function naDate(best, now) {
   // niz naprawia (patrz: blad "za 302 dni" dla wpisu o "2 lipca br.").
   if (!best.year && d.getTime() < now.getTime() - 300 * 86400000) {
     d = new Date(year + 1, best.month, best.day);
+  }
+  // To samo w druga strone, na przelomie roku: "28 grudnia" czytane
+  // 3 stycznia to zeszly tydzien, a nie data za 360 dni.
+  if (!best.year && d.getTime() > now.getTime() + 300 * 86400000) {
+    d = new Date(year - 1, best.month, best.day);
   }
   return d;
 }

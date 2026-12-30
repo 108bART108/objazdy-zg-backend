@@ -19,6 +19,7 @@
 // z listopada - czyli najnowsze komunikaty nie sa tam kategoryzowane.
 
 const Parser = require('rss-parser');
+const cheerio = require('cheerio');
 const { detectCategory, extractStreet } = require('./classify');
 const { qualityCheck } = require('./qualityCheck');
 const { extractPolishDate } = require('./polishDates');
@@ -53,7 +54,25 @@ const ZRODLA = [
     kanal: 'https://spwsnow.pl/?feed=rss2',
     kategoria: 'wodociagi',
   },
+  // SuPeKom ma RSS wylaczony (404 na wszystkich adresach, sprawdzone
+  // 30.12.2026), ale dziala otwarte API WordPressa - i oddaje PELNA tresc
+  // wpisu, czyli wiecej niz niejeden RSS. Pytamy tylko o kategorie
+  // "Przerwy w dostawie wody", wiec przetargi i oferty pracy nie przychodza
+  // w ogole. Adres jest po http, bo serwer sam zawraca https na http.
+  {
+    gmina: 'Sulechów',
+    zrodlo: 'SuPeKom Sulechów',
+    kanal: 'http://www.supekom.pl/wp-json/wp/v2',
+    typ: 'wordpress-api',
+    slugKategorii: 'przerwy-w-dostawie-wody',
+    kategoria: 'wodociagi',
+  },
 ];
+
+// Kategoria siega wpisow sprzed lat. Starsze niz dwa miesiace i tak nie maja
+// prawa pojawic sie w appce, wiec nawet o nie nie prosimy.
+const WP_DNI_WSTECZ = 60;
+const WP_ILE_WPISOW = 20;
 
 const LIMIT_CZASU_MS = 15000;
 
@@ -388,19 +407,77 @@ async function pobierzKanal(url) {
   }
 }
 
+/**
+ * HTML wpisu na zwykly tekst. Kazdy akapit i naglowek konczymy spacja -
+ * SuPeKom sklada komunikat z samych <h4>, wiec bez tego zdania sklejalyby sie
+ * w "Zacisze w Sulechowie.Ok. 7 budynkow".
+ */
+function tekstZHtml(html) {
+  const $ = cheerio.load(String(html || ''));
+  $('script, style').remove();
+  $('p, h1, h2, h3, h4, h5, h6, li, div, br, tr, td, blockquote').after(' ');
+  return $.root().text().replace(/\s+/g, ' ').trim();
+}
+
+/** Wpisy z API WordPressa w tej samej postaci, jaka daje rss-parser. */
+function wpisyZApi(posty) {
+  return posty.map((p) => ({
+    title: tekstZHtml(p.title && p.title.rendered),
+    link: p.link,
+    // date_gmt nie ma na koncu "Z" - bez niego data przesuwalaby sie o strefe.
+    isoDate: p.date_gmt ? `${p.date_gmt}Z` : null,
+    contentSnippet: tekstZHtml(p.content && p.content.rendered),
+  }));
+}
+
+// Numer kategorii w WordPressie sie nie zmienia, wiec pytamy o niego raz.
+const numeryKategorii = new Map();
+
+async function wpisyZWordpressa(zrodlo, pobierz = pobierzKanal, teraz = Date.now()) {
+  let numer = numeryKategorii.get(zrodlo.kanal);
+  if (!numer) {
+    const lista = JSON.parse(await pobierz(
+      `${zrodlo.kanal}/categories?slug=${zrodlo.slugKategorii}&_fields=id,slug`,
+    ));
+    numer = Array.isArray(lista) && lista[0] && lista[0].id;
+    // Bez numeru NIE pobieramy "wszystkiego jak leci" - blad ma byc widoczny.
+    if (!numer) throw new Error(`na stronie nie ma juz kategorii "${zrodlo.slugKategorii}"`);
+    numeryKategorii.set(zrodlo.kanal, numer);
+  }
+
+  const od = new Date(teraz - WP_DNI_WSTECZ * 86400000).toISOString().replace(/\.\d+Z$/, '');
+  try {
+    const posty = JSON.parse(await pobierz(
+      `${zrodlo.kanal}/posts?categories=${numer}&per_page=${WP_ILE_WPISOW}&after=${od}`
+      + '&_fields=id,date_gmt,link,title,content',
+    ));
+    if (!Array.isArray(posty)) throw new Error('API nie oddalo listy wpisow');
+    return wpisyZApi(posty);
+  } catch (err) {
+    // Gdyby strone postawiono od nowa, stary numer moglby juz nie istniec.
+    numeryKategorii.delete(zrodlo.kanal);
+    throw err;
+  }
+}
+
+async function wpisyZrodla(zrodlo) {
+  if (zrodlo.typ === 'wordpress-api') return wpisyZWordpressa(zrodlo);
+  const kanal = await new Parser().parseString(await pobierzKanal(zrodlo.kanal));
+  return kanal.items || [];
+}
+
 async function fetchGminy() {
   const wszystkie = [];
   const podsumowanie = [];
 
   for (const zrodlo of ZRODLA) {
     try {
-      const xml = await pobierzKanal(zrodlo.kanal);
-      const kanal = await new Parser().parseString(xml);
-      const { wyniki, pominietych, bezTresci } = przetworzWpisy(zrodlo, kanal.items);
+      const wpisy = await wpisyZrodla(zrodlo);
+      const { wyniki, pominietych, bezTresci } = przetworzWpisy(zrodlo, wpisy);
 
       odnotujSukces(zrodlo);
       wszystkie.push(...wyniki);
-      podsumowanie.push(`${zrodlo.gmina}: ${(kanal.items || []).length} w kanale, `
+      podsumowanie.push(`${zrodlo.gmina}: ${wpisy.length} w kanale, `
         + `${wyniki.length} o wodzie, ${pominietych} pominietych`);
 
       // Widac od razu, ile informacji tracimy przez pusta tresc w kanale.
@@ -427,6 +504,8 @@ async function fetchGminy() {
 
 module.exports = {
   fetchGminy,
+  wpisyZApi,
+  wpisyZWordpressa,
   przetworzWpisy,
   zbudujTytul,
   kategoriaWpisu,

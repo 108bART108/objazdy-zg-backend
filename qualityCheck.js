@@ -51,6 +51,9 @@ function fixGluedText(text) {
     /([a-ząćęłńóśźż])([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż])/g,
     '$1 $2',
   );
+  // Nazwa wodociagow w Sulechowie ma wielka litere w srodku i mala po niej,
+  // czyli wyglada dokladnie jak sklejka. Przywracamy ja po naprawie.
+  fixed = fixed.replace(/\bSu PeKom/g, 'SuPeKom');
   // czesty przypadek: "...odpowiedzialnosciaul. Chemiczna" - male "a" + "ul."
   fixed = fixed.replace(/([a-ząćęłńóśźż])(ul\.|al\.|pl\.)\s?([A-ZĄĆĘŁŃÓŚŹŻ])/g, '$1 $2 $3');
 

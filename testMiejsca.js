@@ -16,6 +16,22 @@ const {
 const { ZRODLA } = require('./gminy');
 const { ZRODLA_CMS } = require('./gminyCms');
 
+// GMINA SPOZA LISTY - WYBIERANA, A NIE WPISANA NA SZTYWNO.
+//
+// Dwa testy nizej potrzebuja nazwy gminy, ktorej appka NIE zna: jeden
+// sprawdza, ze taka gmina nie ucisza powiadomien, drugi - ze nieznany
+// obszar Enei znaczy "dotyczy wszystkich". Obie role pelnil wczesniej
+// "Sulechów" i bylo to zarzewie cichej awarii testu: w dniu, w ktorym
+// Sulechow dostanie wlasne zrodlo i wejdzie na liste gmin, te testy
+// zaczna sprawdzac cos dokladnie odwrotnego do tego, po co powstaly.
+//
+// Dlatego nazwe wybieramy Z LISTY KANDYDATOW, pomijajac te, ktore appka
+// juz zna. Gdyby kiedys appka objela je wszystkie, test nie udaje, ze
+// przeszedl - mowi wprost, ze trzeba dopisac kolejna nazwe.
+const KANDYDACI_SPOZA_LISTY = ['Kargowa', 'Babimost', 'Bojadła', 'Wschowa', 'Szprotawa'];
+const GMINA_SPOZA_LISTY = KANDYDACI_SPOZA_LISTY
+  .find((g) => !wszystkieGminy().includes(g));
+
 const bledy = [];
 let sprawdzonych = 0;
 
@@ -321,10 +337,12 @@ function testZnikniętaGmina() {
     source_name: 'UM Zielona Gora', category: 'drogi',
     title: 'Remont', street: 'ul. Testowa', description: 'x',
   };
+  sprawdz('jest z czego wziąć gminę spoza listy',
+    Boolean(GMINA_SPOZA_LISTY));
   sprawdz('gmina spoza listy NIE ucisza powiadomień',
-    pasujeDoMiejsca(wpis, { gmina: 'Sulechów', ulica: '' }));
+    pasujeDoMiejsca(wpis, { gmina: GMINA_SPOZA_LISTY, ulica: '' }));
   sprawdz('gmina spoza listy nie ucisza nawet z podaną ulicą',
-    pasujeDoMiejsca(wpis, { gmina: 'Sulechów', ulica: 'Nowa' }));
+    pasujeDoMiejsca(wpis, { gmina: GMINA_SPOZA_LISTY, ulica: 'Nowa' }));
 
   // Ale znana gmina ma dalej dzialac normalnie.
   sprawdz('znana gmina dalej zawęża',
@@ -364,10 +382,23 @@ function testKoncowkiEnei() {
   // Nie wolno zwrocic nazwy, ktora nie pasuje do nikogo - to byloby ciche
   // uciszenie kazdego, kto ustawil miejsce.
   rowne('nieznany obszar znaczy "dotyczy wszystkich"',
-    gminyZTytuluEnei('Obszar Sulechów dzisiaj'), []);
+    gminyZTytuluEnei(`Obszar ${GMINA_SPOZA_LISTY} dzisiaj`), []);
   sprawdz('wpis z nieznanego obszaru dochodzi do kazdego',
-    pasujeDoMiejsca({ source_name: 'Enea Operator', title: 'Obszar Sulechów dzisiaj' },
+    pasujeDoMiejsca({ source_name: 'Enea Operator', title: `Obszar ${GMINA_SPOZA_LISTY} dzisiaj` },
       { gmina: 'Zielona Góra' }));
+
+  // ODWROTNA STRONA TEJ SAMEJ MONETY, dopisana przy pracach nad Sulechowem.
+  // Powyzsze sprawdza, ze NIEznany obszar nikogo nie ucisza. Ponizej - ze
+  // kazda gmina, ktora JEST na liscie, zostaje z tytulu Enei rozpoznana.
+  // Bez tego dolozenie nowej gminy moglo cicho nie zadzialac wlasnie
+  // w kategorii "prad": wpis trafialby do wszystkich zamiast do niej.
+  for (const gmina of wszystkieGminy()) {
+    rowne(`"Obszar ${gmina} dzisiaj" daje gminę ${gmina}`,
+      gminyZTytuluEnei(`Obszar ${gmina} dzisiaj`), [gmina]);
+    sprawdz(`wpis Enei z obszaru ${gmina} dochodzi do mieszkańca tej gminy`,
+      pasujeDoMiejsca({ source_name: 'Enea Operator', title: `Obszar ${gmina} dzisiaj` },
+        { gmina }));
+  }
 }
 
 function testMzkPonadGminami() {
